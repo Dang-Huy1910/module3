@@ -84,9 +84,12 @@ class AnalyticsStore:
         return conn
 
     def init_db(self) -> None:
-        with self.get_connection() as conn:
+        conn = self.get_connection()
+        try:
             conn.executescript(SCHEMA_SQL)
             conn.commit()
+        finally:
+            conn.close()
 
     def record_rejected(
         self,
@@ -103,10 +106,13 @@ class AnalyticsStore:
             topic, kafka_partition, kafka_offset, kafka_key, reason, raw_payload_base64, rejected_at_utc
         ) VALUES (?, ?, ?, ?, ?, ?, ?);
         """
-        with self.get_connection() as conn:
+        conn = self.get_connection()
+        try:
             conn.execute(sql, (topic, partition, offset, key, reason, raw_payload_b64, now_utc))
             conn.commit()
-        return True
+            return True
+        finally:
+            conn.close()
 
     def process_event_transactional(
         self,
@@ -122,16 +128,105 @@ class AnalyticsStore:
             True if event was newly applied.
             False if event was a duplicate (metrics unchanged).
         """
-        # TODO: Học viên hoàn thiện logic giao dịch SQLite:
-        # 1. Bắt đầu transaction (BEGIN IMMEDIATE)
-        # 2. Deduplication: Kiểm tra xem event_id đã tồn tại trong processed_events chưa
-        # 3. Ghi vào processed_events
-        # 4. Ghi nhận customer_id vào customer_minute_activity
-        # 5. UPSERT chỉ số vào minute_metrics (ON CONFLICT(window_start_utc) DO UPDATE)
-        # 6. Commit transaction
-        raise NotImplementedError("Học viên cần triển khai hàm process_event_transactional")
+        event_id = event["event_id"]
+        event_type = event["event_type"]
+        customer_id = event["customer_id"]
+
+        raw_time = event["event_time"]
+        if isinstance(raw_time, str):
+            norm_time = raw_time.strip()
+            if norm_time.endswith(("Z", "z")):
+                norm_time = norm_time[:-1] + "+00:00"
+            event_time_utc = datetime.fromisoformat(norm_time).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        elif isinstance(raw_time, datetime):
+            event_time_utc = raw_time.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        else:
+            raise ValueError(f"Unsupported event_time: {raw_time!r}")
+
+        if event_type == "OrderCreated":
+            order_inc = 1
+            value_inc = int(event["total_amount"])
+            view_inc = 0
+        elif event_type == "ProductViewed":
+            order_inc = 0
+            value_inc = 0
+            view_inc = 1
+        else:
+            raise ValueError(f"Unsupported event_type for analytics: {event_type}")
+
+        now_utc = datetime.now(timezone.utc).isoformat()
+        payload_json = json.dumps(event, ensure_ascii=False)
+
+        conn = self.get_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+
+            existing = conn.execute(
+                "SELECT 1 FROM processed_events WHERE event_id = ?;",
+                (event_id,),
+            ).fetchone()
+            if existing is not None:
+                conn.commit()
+                return False
+
+            conn.execute(
+                """
+                INSERT INTO processed_events (
+                    event_id, event_type, event_time_utc, window_start_utc,
+                    customer_id, topic, kafka_partition, kafka_offset,
+                    payload_json, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    event_id,
+                    event_type,
+                    event_time_utc,
+                    window_utc,
+                    customer_id,
+                    topic,
+                    partition,
+                    offset,
+                    payload_json,
+                    now_utc,
+                ),
+            )
+
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO customer_minute_activity (
+                    window_start_utc, customer_id, first_seen_utc
+                ) VALUES (?, ?, ?);
+                """,
+                (window_utc, customer_id, now_utc),
+            )
+
+            conn.execute(
+                """
+                INSERT INTO minute_metrics (
+                    window_start_utc, order_count, created_order_value_vnd,
+                    product_view_count, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(window_start_utc) DO UPDATE SET
+                    order_count = minute_metrics.order_count + excluded.order_count,
+                    created_order_value_vnd = minute_metrics.created_order_value_vnd + excluded.created_order_value_vnd,
+                    product_view_count = minute_metrics.product_view_count + excluded.product_view_count,
+                    updated_at_utc = excluded.updated_at_utc;
+                """,
+                (window_utc, order_inc, value_inc, view_inc, now_utc),
+            )
+
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def get_dashboard_metrics(self) -> List[Dict[str, Any]]:
-        with self.get_connection() as conn:
+        conn = self.get_connection()
+        try:
             cursor = conn.execute("SELECT * FROM dashboard_minute ORDER BY window_start_utc ASC;")
             return [dict(row) for row in cursor.fetchall()]
+        finally:
+            conn.close()

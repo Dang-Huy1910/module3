@@ -23,8 +23,18 @@ class OrderProducer:
 
     def _delivery_callback(self, err: Any, msg: Any) -> None:
         """Callback triggered by poll() or flush() once Kafka broker responds."""
-        # TODO: Học viên hoàn thiện callback: nếu err is not None thì tăng failed_count, ngược lại tăng delivered_count
-        raise NotImplementedError("Học viên cần triển khai hàm _delivery_callback")
+        if err is not None:
+            self.failed_count += 1
+            logger.error("Delivery failed: %s", err)
+        else:
+            self.delivered_count += 1
+            logger.debug(
+                "Delivered to %s [%d] @ %d (key=%s)",
+                msg.topic(),
+                msg.partition(),
+                msg.offset(),
+                msg.key(),
+            )
 
     def produce(
         self,
@@ -34,8 +44,31 @@ class OrderProducer:
         callback: Optional[Callable[[Any, Any], None]] = None,
     ) -> None:
         """Publishes a single message to Kafka. Key is mandatory to ensure consistent partition hashing."""
-        # TODO: Học viên gọi self.producer.produce() và self.producer.poll(0)
-        raise NotImplementedError("Học viên cần triển khai hàm produce")
+        if not key or not isinstance(key, str):
+            raise ValueError("Partition key must be a non-empty string")
+        if not isinstance(value, (bytes, bytearray)):
+            raise TypeError("Message value must be bytes")
+
+        on_delivery = callback or self._delivery_callback
+        key_bytes = key.encode("utf-8")
+
+        try:
+            self.producer.produce(
+                topic=topic,
+                key=key_bytes,
+                value=bytes(value),
+                on_delivery=on_delivery,
+            )
+        except BufferError:
+            self.producer.poll(0.5)
+            self.producer.produce(
+                topic=topic,
+                key=key_bytes,
+                value=bytes(value),
+                on_delivery=on_delivery,
+            )
+
+        self.producer.poll(0)
 
     def flush(self, timeout: float = 10.0) -> int:
         """Wait for all outstanding messages to be delivered."""

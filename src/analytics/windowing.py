@@ -10,9 +10,23 @@ def window_start_utc(event_time: Union[str, datetime]) -> str:
     Raises:
         ValueError: If event_time is naive (lacks timezone) or malformed.
     """
-    # TODO: Học viên hoàn thiện logic cắt cửa sổ thời gian 1 phút chuẩn UTC:
-    # 1. Parse chuỗi ISO-8601 sang datetime
-    # 2. Bắt buộc kiểm tra múi giờ (từ chối timezone-naive)
-    # 3. Chuyển sang UTC và làm tròn giây/microgiây về 0
-    # 4. Trả về định dạng %Y-%m-%dT%H:%M:00Z
-    raise NotImplementedError("Học viên cần triển khai hàm window_start_utc")
+    if isinstance(event_time, str):
+        raw = event_time.strip()
+        if not raw:
+            raise ValueError("Malformed ISO-8601 timestamp: empty string")
+        if raw.endswith(("Z", "z")):
+            raw = raw[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise ValueError(f"Malformed ISO-8601 timestamp '{event_time}': {exc}") from exc
+    elif isinstance(event_time, datetime):
+        dt = event_time
+    else:
+        raise ValueError(f"Unsupported event_time type: {type(event_time).__name__}")
+
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(f"Timestamp is timezone-naive (missing Z or offset): {event_time}")
+
+    dt_utc = dt.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    return dt_utc.strftime("%Y-%m-%dT%H:%M:00Z")
