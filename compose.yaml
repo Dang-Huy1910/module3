@@ -191,8 +191,10 @@ services:
     container_name: de-warehouse-loader
     profiles: ["storage"]
     depends_on:
-      - clickhouse
-      - object-storage
+      clickhouse:
+        condition: service_healthy
+      object-storage:
+        condition: service_healthy
     environment:
       S3_ENDPOINT_URL: "http://object-storage:8333"
       AWS_ACCESS_KEY_ID: "anykey"
@@ -289,6 +291,12 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
     command: ["python", "-m", "src.simulators.order_generator", "--count", "100", "--rate", "5", "--seed", "42", "--run-id", "docker-demo", "--bootstrap-servers", "kafka:29092"]
+
+networks:
+  # All services join one shared bridge network so they resolve each other by service name
+  # (kafka:29092, object-storage:8333, clickhouse:8123).
+  default:
+    name: data-network
 
 volumes:
   kafka-data:

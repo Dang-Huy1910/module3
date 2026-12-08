@@ -2,6 +2,30 @@ from datetime import datetime, timezone
 from typing import Optional
 
 
+def _parse_event_date(event_time: Optional[str]) -> Optional[str]:
+    """Parses an ISO-8601 timestamp and returns its UTC date (YYYY-MM-DD).
+
+    Returns None when the value is missing, malformed, or has no timezone
+    (a naive timestamp cannot be mapped to a UTC date deterministically).
+    """
+    if not isinstance(event_time, str) or not event_time.strip():
+        return None
+
+    raw = event_time.strip()
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d")
+
+
 def build_s3_key(
     topic: str,
     partition: int,
@@ -11,10 +35,13 @@ def build_s3_key(
     """Builds deterministic S3 object key according to data contract:
 
     raw/topic=<topic>/dt=<UTC-event-date>/partition=<partition>/offset=<zero-padded-offset>.json
-    If event_time is missing or invalid, stores under unknown/ prefix.
+    If event_time is missing or invalid, stores under raw/invalid/ prefix:
+    raw/invalid/topic=<topic>/partition=<partition>/offset=<zero-padded-offset>.json
     """
-    # TODO: Học viên hoàn thiện logic tạo key S3 xác định theo quy ước:
-    # 1. offset zero-padded 20 chữ số (f"{offset:020d}")
-    # 2. Parse event_time sang UTC date (YYYY-MM-DD)
-    # 3. Trả về đúng đường dẫn phân cấp raw/topic=.../dt=.../partition=.../offset=...
-    raise NotImplementedError("Học viên cần triển khai hàm build_s3_key")
+    padded_offset = f"{int(offset):020d}"
+    event_date = _parse_event_date(event_time)
+
+    if event_date is None:
+        return f"raw/invalid/topic={topic}/partition={int(partition)}/offset={padded_offset}.json"
+
+    return f"raw/topic={topic}/dt={event_date}/partition={int(partition)}/offset={padded_offset}.json"
